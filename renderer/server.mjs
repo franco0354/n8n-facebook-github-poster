@@ -89,6 +89,7 @@ function safeEqual(a, b) {
 async function launchBrowser() {
   const browser = await chromium.launch({
     headless: true,
+    ...(process.env.PLAYWRIGHT_EXECUTABLE_PATH ? { executablePath: process.env.PLAYWRIGHT_EXECUTABLE_PATH } : {}),
     args: [
       '--no-sandbox',
       '--disable-setuid-sandbox',
@@ -153,8 +154,9 @@ function enqueue(task) {
  * stripped of GitHub's navigation chrome and right sidebar.
  */
 async function captureGitHubReadme(browser, repoFullName) {
+  const CAPTURE_WIDTH = 1060;
   const context = await browser.newContext({
-    viewport: { width: 960, height: 1500 },
+    viewport: { width: CAPTURE_WIDTH, height: 1560 },
     deviceScaleFactor: 2,
     colorScheme: 'dark',
     userAgent:
@@ -194,17 +196,25 @@ async function captureGitHubReadme(browser, repoFullName) {
     });
 
     const targetUrl = `https://github.com/${repoFullName}`;
-    const response = await page.goto(targetUrl, {
-      waitUntil: 'domcontentloaded',
-      timeout: GITHUB_CAPTURE_TIMEOUT_MS,
-    });
-
-    if (!response || response.status() >= 400) {
-      throw new Error(`GitHub returned HTTP ${response ? response.status() : 'no-response'} for ${repoFullName}`);
+    let response;
+    try {
+      response = await page.goto(targetUrl, {
+        waitUntil: 'load',
+        timeout: GITHUB_CAPTURE_TIMEOUT_MS,
+      });
+    } catch (navErr) {
+      // If a slow third-party shield badge delays window.load, continue if the README DOM is ready
+      const hasArticle = await page.$('article.markdown-body').catch(() => null);
+      if (!hasArticle) throw navErr;
     }
 
-    // Wait for README markdown body to render
+    if (response && response.status() >= 400) {
+      throw new Error(`GitHub returned HTTP ${response.status()} for ${repoFullName}`);
+    }
+
+    // Wait for README markdown body to render and give redirected user-attachment images time to finish
     await page.waitForSelector('article.markdown-body', { timeout: 12000 });
+    await page.waitForLoadState('networkidle', { timeout: 6000 }).catch(() => {});
 
     // Force dark mode attributes & isolate the clean README container
     const box = await page.evaluate(async () => {
@@ -241,7 +251,7 @@ async function captureGitHubReadme(browser, repoFullName) {
           display: none !important;
         }
         .Layout, .Layout-main, .container-xl, .container-lg, main, .repository-content {
-          max-width: 960px !important;
+          max-width: 1060px !important;
           width: 100% !important;
           margin: 0 auto !important;
           padding: 0 !important;
@@ -319,8 +329,8 @@ async function captureGitHubReadme(browser, repoFullName) {
           }
           parent.style.margin = '0';
           parent.style.padding = '0';
-          parent.style.maxWidth = '960px';
-          parent.style.width = '960px';
+          parent.style.maxWidth = '1060px';
+          parent.style.width = '1060px';
           parent.style.background = '#0d1117';
         }
         cur = parent;
@@ -332,31 +342,45 @@ async function captureGitHubReadme(browser, repoFullName) {
         el.style.position = 'static';
       }
 
-      container.style.width = '960px';
-      container.style.maxWidth = '960px';
+      container.style.width = '1060px';
+      container.style.maxWidth = '1060px';
       container.style.margin = '0';
       container.style.background = '#0d1117';
       container.style.border = 'none';
       container.style.borderRadius = '0';
 
-      // Wait for visible README images (logos, architecture diagrams, shields) up to 5s
-      const imgs = Array.from(container.querySelectorAll('img')).slice(0, 30);
+      // Force eager loading and wait for every README image (logos, diagrams, shields)
+      // to finish downloading AND decoding before capture so progressive images never tear.
+      const imgs = Array.from(container.querySelectorAll('img')).slice(0, 40);
+      for (const img of imgs) {
+        try {
+          img.loading = 'eager';
+          img.decoding = 'sync';
+        } catch (_) {}
+      }
       await Promise.race([
         Promise.all(
-          imgs.map((img) => {
-            if (img.complete && img.naturalWidth > 0) return Promise.resolve();
-            return new Promise((resolve) => {
-              const done = () => resolve();
-              img.addEventListener('load', done, { once: true });
-              img.addEventListener('error', done, { once: true });
-              setTimeout(done, 4500);
-            });
+          imgs.map(async (img) => {
+            if (!img.complete || img.naturalWidth === 0) {
+              await new Promise((resolve) => {
+                const done = () => resolve();
+                img.addEventListener('load', done, { once: true });
+                img.addEventListener('error', done, { once: true });
+                setTimeout(done, 7000);
+              });
+            }
+            if (typeof img.decode === 'function') {
+              try {
+                await Promise.race([img.decode(), new Promise((r) => setTimeout(r, 3000))]);
+              } catch (_) {}
+            }
           })
         ),
-        new Promise((resolve) => setTimeout(resolve, 5000)),
+        new Promise((resolve) => setTimeout(resolve, 9000)),
       ]);
 
-      // Small settle frame for layout/fonts
+      // Settle frame so Chromium finishes painting all decoded bitmaps & web fonts
+      await new Promise((r) => setTimeout(r, 300));
       await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
 
       window.scrollTo(0, 0);
@@ -365,7 +389,7 @@ async function captureGitHubReadme(browser, repoFullName) {
       return {
         x: Math.max(0, Math.floor(rect.x)),
         y: Math.max(0, Math.floor(rect.y)),
-        width: Math.min(960, Math.max(400, Math.ceil(rect.width))),
+        width: Math.min(1060, Math.max(400, Math.ceil(rect.width))),
         height: Math.ceil(rect.height),
         textLen,
       };
@@ -379,8 +403,8 @@ async function captureGitHubReadme(browser, repoFullName) {
     const targetClipHeight = Math.min(Math.max(box.height, 640), Math.round((box.width / WINDOW_WIDTH) * VIEWPORT_INNER_HEIGHT));
 
     // Ensure viewport is tall enough for the clip region
-    if (box.y + targetClipHeight > 1500) {
-      await page.setViewportSize({ width: 960, height: Math.min(2600, box.y + targetClipHeight + 40) });
+    if (box.y + targetClipHeight > 1560) {
+      await page.setViewportSize({ width: CAPTURE_WIDTH, height: Math.min(2600, box.y + targetClipHeight + 40) });
     }
 
     const screenshotBuf = await page.screenshot({
@@ -620,10 +644,10 @@ async function compositeMacOsCard(browser, opts) {
     border-bottom-color: #f78166;
   }
   .fallback-body {
-    padding: 44px 48px;
+    padding: 52px 54px 46px 54px;
     display: flex;
     flex-direction: column;
-    gap: 24px;
+    gap: 28px;
     flex: 1;
   }
   .repo-crumb {
@@ -633,15 +657,15 @@ async function compositeMacOsCard(browser, opts) {
   }
   .repo-crumb strong { color: ${palette.accent}; }
   .repo-hero-title {
-    font-size: 56px;
-    font-weight: 800;
-    letter-spacing: -0.03em;
-    line-height: 1.08;
+    font-size: 54px;
+    font-weight: 700;
+    letter-spacing: -0.025em;
+    line-height: 1.1;
     color: #f0f6fc;
   }
   .repo-hero-desc {
-    font-size: 24px;
-    line-height: 1.48;
+    font-size: 22px;
+    line-height: 1.5;
     color: #b1bac4;
   }
   .meta-row {

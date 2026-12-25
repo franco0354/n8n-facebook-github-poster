@@ -45,7 +45,43 @@ All variables are prefixed with `FB_` so they **never conflict** with your exist
 
 ---
 
-## Step 1: Generate a Never-Expiring Facebook Page Access Token (~5 Minutes)
+## Step 1: Deploy `github-shot-renderer` on Railway (~2 Minutes)
+
+This repository includes a root `railway.json` pointing to `renderer/Dockerfile`, so Railway deploys the Playwright Chromium microservice with **zero manual build configuration**:
+
+1. Open your existing **`n8n-linkedin-tech-poster`** project in [Railway](https://railway.com/).
+2. Click **+ New** -> **GitHub Repo** -> select **`franco0354/n8n-facebook-github-poster`** (rename the service to `github-shot-renderer`).
+3. Generate a 48-char shared secret (PowerShell):
+   ```powershell
+   node -e "console.log(require('crypto').randomBytes(24).toString('hex'))"
+   ```
+4. In **`github-shot-renderer` -> Variables**, add:
+   - `RENDERER_SECRET=<paste_generated_secret>`
+5. In **`github-shot-renderer` -> Settings -> Networking**, click **Generate Domain** (port `3000`), copy the `https://github-shot-renderer-....up.railway.app` URL, and confirm `GET https://<domain>/health` returns `{"status":"ok","browserReady":true}`.
+6. In your existing **`n8n` service -> Variables**, add these isolated `FB_*` variables (without touching any LinkedIn variables):
+   - `FB_DRY_RUN=true`
+   - `FB_README_RENDERER_URL=https://<your-github-shot-renderer-domain>`
+   - `FB_README_RENDERER_SECRET=<same_secret_as_RENDERER_SECRET>`
+   - `FB_BRAND_HASHTAG=#DevFinds` *(change to your Facebook Page's brand tag or `none`)*
+   - `FB_RANDOM_WINDOW_MINUTES=90`
+   - `FB_GRAPH_API_VERSION=v22.0`
+   - `FB_DISCORD_WEBHOOK_URL=<your_discord_webhook_url>` *(or leave unset to reuse `DISCORD_WEBHOOK_URL`)*
+
+---
+
+## Step 2: Import & Wire Both Workflows in Railway n8n
+
+1. Open your Railway n8n dashboard (`https://n8n-production-0ee8f6f1.up.railway.app`).
+2. **Import Alert Workflow first:** Click **+ -> Import from File** and upload `workflows/facebook-error-and-token-alerts.json`. Save and toggle **Active (ON)**.
+3. **Import Main Poster Workflow:** Click **+ -> Import from File** and upload `workflows/facebook-github-auto-poster.json`.
+   - Open **`Call Gemini (Pick Repo)`** and select your existing **`Gemini API Key (Header Auth)`** credential.
+   - Open **`Call Gemini (Write FB Post)`** and select your existing **`Gemini API Key (Header Auth)`** credential.
+   - Click **... (Menu) -> Settings -> Error Workflow** -> select **`Facebook Error & Page Token Health Alerts (Discord Webhook)`**.
+   - Click **Save**.
+
+---
+
+## Step 3: Generate a Never-Expiring Facebook Page Access Token (~5 Minutes)
 
 ### 1. Create a Meta Developer App
 1. Go to [Meta for Developers -> My Apps](https://developers.facebook.com/apps/) and click **Create App**.
@@ -76,7 +112,7 @@ All variables are prefixed with `FB_` so they **never conflict** with your exist
 
 ---
 
-## Step 2: Test Safely in `FB_DRY_RUN=true` Mode
+## Step 4: Test Safely in `FB_DRY_RUN=true` Mode
 
 1. Ensure `FB_DRY_RUN=true` and `FB_DISCORD_WEBHOOK_URL` are set on your Railway `n8n` service.
 2. Open **Facebook Page GitHub Auto-Poster** in your Railway n8n dashboard (`https://n8n-production-0ee8f6f1.up.railway.app`).
@@ -89,7 +125,7 @@ All variables are prefixed with `FB_` so they **never conflict** with your exist
 
 ---
 
-## Step 3: Go Live (3x/Day Automated Posting)
+## Step 5: Go Live (3x/Day Automated Posting)
 
 1. In Railway -> `n8n` service -> **Variables**, set:
    - `FB_PAGE_ID=<your_numeric_page_id>`
@@ -105,7 +141,7 @@ All variables are prefixed with `FB_` so they **never conflict** with your exist
 
 ## Troubleshooting Meta Graph API Errors
 
-- **`(#190) Error validating access token`:** Token expired or user changed Facebook password. Regenerate via Step 1 and update `FB_PAGE_ACCESS_TOKEN`.
+- **`(#190) Error validating access token`:** Token expired or user changed Facebook password. Regenerate via Step 3 and update `FB_PAGE_ACCESS_TOKEN`.
 - **`(#200) Requires pages_manage_posts` / `pages_manage_engagement`:** Re-generate the token in Graph API Explorer ensuring both scopes are checked and your Facebook account has Full Control (`CREATE_CONTENT` & `MODERATE`) on the Page.
 - **`(#324) Missing or invalid image file`:** Already prevented by `Validate Image Binary` enforcing PNG magic bytes and `github-readme.png` filename metadata.
 - **Posts only visible to you (not public):** Switch your Meta Developer App from **Development** to **Live** mode.

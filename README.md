@@ -6,10 +6,10 @@ Production-ready **n8n** workflow + **Playwright Chromium** microservice that au
 
 ```text
 n8n-facebook-github-poster/
+├── railway.json                               # Root Railway config-as-code (points to renderer/Dockerfile)
 ├── renderer/
 │   ├── Dockerfile                             # Official Playwright Chromium Noble container
 │   ├── package.json                           # Node 22 + playwright-core
-│   ├── railway.json                           # Railway Dockerfile builder & /health check
 │   └── server.mjs                             # Live GitHub dark-mode README capture + macOS frame compositor
 ├── workflows/
 │   ├── facebook-github-auto-poster.json       # Main 3x/day poster (Discovery -> Gemini -> Playwright -> Meta Graph API)
@@ -17,7 +17,7 @@ n8n-facebook-github-poster/
 ├── scripts/
 │   └── validate-workflows.mjs                 # Workflow graph, sandboxed Code-node unit tests & live smoke checks
 └── docs/
-    └── SETUP_GUIDE.md                         # Meta Graph API Never-Expiring Token & Railway operations guide
+    └── SETUP_GUIDE.md                         # Railway deploy, n8n import & Meta Page Access Token guide
 ```
 
 ## Quick Validation
