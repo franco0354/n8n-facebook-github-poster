@@ -1,0 +1,1372 @@
+{
+  "name": "Facebook Page GitHub Auto-Poster (Pinoyfreecoder Style + Playwright README Shots)",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Facebook Page Open-Source / GitHub Auto-Poster (Pinoyfreecoder Style)\n\n**Flow:**\n1. Triggers **3x/day PHT** (`9:00 AM`, `2:00 PM`, `7:00 PM Asia/Manila`) → waits random **1–90 min** jitter (or run **Manual Test Run** immediately without waiting).\n2. Discovers viral open-source GitHub repositories in parallel from **GitHub Trending Daily**, **Hacker News Viral GitHub Stories**, and **GitHub Trending Weekly** (zero GitHub API rate-limit exposure!).\n3. Filters out awesome-lists/spam, deduplicates permanently against n8n Static Data (rolling **300-repo** history), and ranks the top 8 fresh repos.\n4. **2-Step Grounded Gemini AI:** Pass 1 picks the single best developer repo; fetches its **live raw README.md via GitHub CDN + optional repo metadata**; Pass 2 writes a crisp, zero-hallucination Facebook breakdown (`What if...` hook → `Meet [Project]` → `Here's what makes it interesting:` bullets → `Why does this matter?` + honest caveat → `GitHub link is in the comments.` → hashtags).\n5. Captures a live **dark-mode GitHub README screenshot framed inside a macOS window over a dark glowing gradient** (`1080x1350` PNG) via your Railway `github-shot-renderer` Playwright service.\n6. In **`FB_DRY_RUN=true`** (default), posts the full caption + planned first comment + **inline rendered PNG** to Discord. When **`FB_DRY_RUN=false`**, publishes the photo to your Facebook Page via Meta Graph API, waits 3s, and automatically drops the **GitHub URL in the first comment**.",
+        "height": 440,
+        "width": 580,
+        "color": 4
+      },
+      "id": "fb000000-0000-4000-8000-000000000001",
+      "name": "Workflow Overview Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -340,
+        -320
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 9,14,19 * * *"
+            }
+          ]
+        }
+      },
+      "id": "fb000000-0000-4000-8000-000000000002",
+      "name": "3x Daily PHT Schedule",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -320,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "function getEnv(key, fallback) {\n  try {\n    if (typeof $env !== 'undefined' && $env[key] !== undefined && $env[key] !== '') {\n      return $env[key];\n    }\n  } catch (_) {}\n  return fallback;\n}\n\nconst rawWindow = Number(getEnv('FB_RANDOM_WINDOW_MINUTES', '90'));\nconst maxMinutes = Number.isFinite(rawWindow) && rawWindow >= 1 && rawWindow <= 240 ? Math.floor(rawWindow) : 90;\nconst minMinutes = 1;\n\nconst delayMinutes = Math.floor(Math.random() * (maxMinutes - minMinutes + 1)) + minMinutes;\nconst now = new Date();\nconst plannedPublishAt = new Date(now.getTime() + delayMinutes * 60 * 1000).toISOString();\n\nreturn [\n  {\n    json: {\n      triggerSource: 'schedule',\n      delayMinutes,\n      windowMinutes: maxMinutes,\n      scheduledAt: now.toISOString(),\n      plannedPublishAt,\n    },\n  },\n];"
+      },
+      "id": "fb000000-0000-4000-8000-000000000003",
+      "name": "Compute Random Delay",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -80,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "resume": "timeInterval",
+        "amount": "={{ $json.delayMinutes }}",
+        "unit": "minutes"
+      },
+      "id": "fb000000-0000-4000-8000-000000000004",
+      "name": "Wait Random Time",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        160,
+        240
+      ],
+      "webhookId": "fb100000-0000-4000-8000-000000000004"
+    },
+    {
+      "parameters": {},
+      "id": "fb000000-0000-4000-8000-000000000005",
+      "name": "Manual Test Run",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        160,
+        440
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const DEFAULTS = {\n  FB_DRY_RUN: true,\n  FB_PAGE_ID: '',\n  FB_PAGE_ACCESS_TOKEN: '',\n  FB_GRAPH_API_VERSION: 'v22.0',\n  FB_BRAND_HASHTAG: '#DevFinds',\n  FB_README_RENDERER_URL: 'https://REPLACE_WITH_GITHUB_SHOT_RENDERER_DOMAIN',\n  FB_README_RENDERER_SECRET: '',\n  FB_DISCORD_WEBHOOK_URL: '',\n  GEMINI_MODEL: 'gemini-2.5-flash',\n  FB_MAX_CANDIDATES: 8,\n  FB_HISTORY_LIMIT: 300,\n  FB_HN_MIN_POINTS: 50,\n};\n\nconst PALETTES = ['ocean', 'cobalt', 'teal', 'indigo'];\n\nfunction getEnv(key, fallback) {\n  try {\n    if (typeof $env !== 'undefined' && $env[key] !== undefined && $env[key] !== '') {\n      return $env[key];\n    }\n  } catch (_) {}\n  return fallback;\n}\n\nfunction parseBool(val, fallback) {\n  if (typeof val === 'boolean') return val;\n  if (typeof val === 'string') {\n    const n = val.trim().toLowerCase();\n    if (['true', '1', 'yes', 'on'].includes(n)) return true;\n    if (['false', '0', 'no', 'off'].includes(n)) return false;\n  }\n  return fallback;\n}\n\nconst input = $input.first()?.json || {};\nconst triggerSource = input.triggerSource === 'schedule' ? 'schedule' : 'manual';\n\n// Compute HN Algolia lookback (last 4 days so viral GitHub launches stay fresh)\nconst hnSinceEpoch = Math.floor((Date.now() - 4 * 86400000) / 1000);\nconst hnMinPoints = Number(getEnv('FB_HN_MIN_POINTS', DEFAULTS.FB_HN_MIN_POINTS)) || 50;\n\n// Rotate macOS backdrop palette smoothly across runs\nconst paletteOverride = String(getEnv('FB_PALETTE_OVERRIDE', '')).trim().toLowerCase();\nconst slotIdx = Math.floor(Date.now() / (4 * 3600 * 1000));\nconst nextPalette = PALETTES.includes(paletteOverride)\n  ? paletteOverride\n  : triggerSource === 'schedule'\n    ? PALETTES[slotIdx % PALETTES.length]\n    : PALETTES[Math.floor(Math.random() * PALETTES.length)];\n\nconst rawBrandTag = String(getEnv('FB_BRAND_HASHTAG', DEFAULTS.FB_BRAND_HASHTAG)).trim();\nconst fbBrandHashtag = !rawBrandTag || rawBrandTag.toLowerCase() === 'none'\n  ? ''\n  : rawBrandTag.startsWith('#') ? rawBrandTag : `#${rawBrandTag}`;\n\nconst discordWebhookUrl = String(\n  getEnv('FB_DISCORD_WEBHOOK_URL', getEnv('DISCORD_WEBHOOK_URL', DEFAULTS.FB_DISCORD_WEBHOOK_URL))\n).trim();\n\nconst config = {\n  dryRun: parseBool(getEnv('FB_DRY_RUN', DEFAULTS.FB_DRY_RUN), DEFAULTS.FB_DRY_RUN),\n  fbPageId: String(getEnv('FB_PAGE_ID', DEFAULTS.FB_PAGE_ID)).trim(),\n  fbPageAccessToken: String(getEnv('FB_PAGE_ACCESS_TOKEN', DEFAULTS.FB_PAGE_ACCESS_TOKEN)).trim(),\n  fbGraphApiVersion: String(getEnv('FB_GRAPH_API_VERSION', DEFAULTS.FB_GRAPH_API_VERSION)).trim().replace(/^\\/+|\\/+$/g, '') || 'v22.0',\n  fbBrandHashtag,\n  readmeRendererUrl: String(getEnv('FB_README_RENDERER_URL', DEFAULTS.FB_README_RENDERER_URL)).trim().replace(/\\/+$/, ''),\n  readmeRendererSecret: String(getEnv('FB_README_RENDERER_SECRET', DEFAULTS.FB_README_RENDERER_SECRET)).trim(),\n  discordWebhookUrl,\n  geminiModel: String(getEnv('GEMINI_MODEL', DEFAULTS.GEMINI_MODEL)).trim(),\n  nextPalette,\n  maxCandidates: Number(getEnv('FB_MAX_CANDIDATES', DEFAULTS.FB_MAX_CANDIDATES)) || DEFAULTS.FB_MAX_CANDIDATES,\n  historyLimit: Number(getEnv('FB_HISTORY_LIMIT', DEFAULTS.FB_HISTORY_LIMIT)) || DEFAULTS.FB_HISTORY_LIMIT,\n  triggerSource,\n  delayMinutes: input.delayMinutes || 0,\n  runStartedAt: new Date().toISOString(),\n};\n\nreturn [\n  {\n    json: {\n      config,\n      trendingUrl: 'https://github.com/trending?since=daily',\n      hnUrl: `https://hn.algolia.com/api/v1/search?query=github.com&tags=story&numericFilters=points>${hnMinPoints},created_at_i>${hnSinceEpoch}&hitsPerPage=40`,\n      trendingWeeklyUrl: 'https://github.com/trending?since=weekly',\n    },\n  },\n];"
+      },
+      "id": "fb000000-0000-4000-8000-000000000006",
+      "name": "Load Workflow Config",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        420,
+        340
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.trendingUrl }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "User-Agent",
+              "value": "Mozilla/5.0 (compatible; n8n-facebook-github-poster/1.0)"
+            },
+            {
+              "name": "Accept",
+              "value": "text/html,application/xhtml+xml"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "text",
+              "outputPropertyName": "trendingHtml"
+            }
+          },
+          "timeout": 20000
+        }
+      },
+      "id": "fb000000-0000-4000-8000-000000000007",
+      "name": "Fetch GitHub Trending Daily",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        700,
+        140
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.hnUrl }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "User-Agent",
+              "value": "n8n-facebook-github-poster/1.0"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 20000
+        }
+      },
+      "id": "fb000000-0000-4000-8000-000000000008",
+      "name": "Fetch HN Viral GitHub Stories",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        700,
+        340
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.trendingWeeklyUrl }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "User-Agent",
+              "value": "Mozilla/5.0 (compatible; n8n-facebook-github-poster/1.0)"
+            },
+            {
+              "name": "Accept",
+              "value": "text/html,application/xhtml+xml"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "text",
+              "outputPropertyName": "trendingWeeklyHtml"
+            }
+          },
+          "timeout": 20000
+        }
+      },
+      "id": "fb000000-0000-4000-8000-000000000009",
+      "name": "Fetch GitHub Trending Weekly",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        700,
+        540
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "mode": "append",
+        "numberInputs": 3
+      },
+      "id": "fb000000-0000-4000-8000-000000000010",
+      "name": "Merge Discovery Sources",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        980,
+        340
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const config = $('Load Workflow Config').first().json.config;\nconst staticData = $getWorkflowStaticData('global');\nif (!Array.isArray(staticData.postedRepos)) {\n  staticData.postedRepos = [];\n}\n\nconst RESERVED_OWNERS = new Set([\n  'topics', 'trending', 'explore', 'marketplace', 'sponsors', 'features', 'pricing',\n  'enterprise', 'login', 'signup', 'settings', 'notifications', 'issues', 'pulls',\n  'search', 'collections', 'events', 'about', 'orgs', 'apps', 'blog', 'security'\n]);\n\nconst NOISE_REPO_PATTERNS = [\n  /^awesome[-_]/i,\n  /[-_]awesome$/i,\n  /free-programming-books/i,\n  /coding-interview-university/i,\n  /developer-roadmap/i,\n  /public-apis/i,\n  /system-design-primer/i,\n  /build-your-own-x/i,\n  /interview[-_]?questions/i,\n  /\\b(cheatsheet|cheat-sheet|study-plan|leetcode|roadmap|curated-list)\\b/i,\n];\n\nfunction stripHtml(str) {\n  return String(str || '')\n    .replace(/<script[\\s\\S]*?<\\/script>/gi, ' ')\n    .replace(/<style[\\s\\S]*?<\\/style>/gi, ' ')\n    .replace(/<[^>]+>/g, ' ')\n    .replace(/&nbsp;/gi, ' ')\n    .replace(/&amp;/gi, '&')\n    .replace(/&quot;/gi, '\"')\n    .replace(/&#39;/gi, \"'\")\n    .replace(/&lt;/gi, '<')\n    .replace(/&gt;/gi, '>')\n    .replace(/\\s+/g, ' ')\n    .trim();\n}\n\nfunction parseIntSafe(val) {\n  const cleaned = String(val || '').replace(/[^0-9]/g, '');\n  const n = Number(cleaned);\n  return Number.isFinite(n) ? n : 0;\n}\n\nfunction extractCanonicalRepo(rawUrl) {\n  const m = String(rawUrl || '')\n    .trim()\n    .match(/^https?:\\/\\/(?:www\\.)?github\\.com\\/([A-Za-z0-9_.-]+)\\/([A-Za-z0-9_.-]+)(?:\\/?(?:[?#].*)?)$/i);\n  if (!m) return null;\n  const owner = m[1];\n  const repo = m[2].replace(/\\.git$/i, '');\n  if (RESERVED_OWNERS.has(owner.toLowerCase())) return null;\n  if (repo.toLowerCase() === owner.toLowerCase() && owner.length < 3) return null;\n  return `${owner}/${repo}`;\n}\n\nfunction isNoiseRepo(repoFullName, desc) {\n  const repoName = (repoFullName.split('/')[1] || '').trim();\n  const combined = `${repoName} ${desc || ''}`;\n  if (NOISE_REPO_PATTERNS.some((rx) => rx.test(repoName))) return true;\n  if (/\\b(curated list of|awesome list|interview questions|free books)\\b/i.test(combined)) return true;\n  return false;\n}\n\nconst postedSet = new Set(\n  staticData.postedRepos.map((r) => String(r.repoFullName || '').toLowerCase()).filter(Boolean)\n);\n\nconst repoMap = new Map();\n\nfunction upsertCandidate(entry) {\n  const key = entry.repoFullName.toLowerCase();\n  if (postedSet.has(key)) return;\n  if (isNoiseRepo(entry.repoFullName, entry.description)) return;\n\n  const existing = repoMap.get(key);\n  if (!existing) {\n    repoMap.set(key, {\n      repoFullName: entry.repoFullName,\n      repoUrl: `https://github.com/${entry.repoFullName}`,\n      description: String(entry.description || '').slice(0, 320),\n      language: entry.language || '',\n      stars: entry.stars || 0,\n      starsToday: entry.starsToday || 0,\n      hnPoints: entry.hnPoints || 0,\n      hnTitle: entry.hnTitle || '',\n      sources: [entry.source],\n    });\n  } else {\n    if (!existing.sources.includes(entry.source)) existing.sources.push(entry.source);\n    if (!existing.description && entry.description) existing.description = String(entry.description).slice(0, 320);\n    if (!existing.language && entry.language) existing.language = entry.language;\n    existing.stars = Math.max(existing.stars, entry.stars || 0);\n    existing.starsToday = Math.max(existing.starsToday, entry.starsToday || 0);\n    existing.hnPoints = Math.max(existing.hnPoints, entry.hnPoints || 0);\n    if (!existing.hnTitle && entry.hnTitle) existing.hnTitle = entry.hnTitle;\n  }\n}\n\nfunction parseTrendingHtml(html, sourceTag) {\n  let count = 0;\n  const articles = html.match(/<article[^>]*class=\"[^\"]*Box-row[^\"]*\"[^>]*>[\\s\\S]*?<\\/article>/gi) || [];\n  for (const block of articles) {\n    const hrefMatch = block.match(/<h2[^>]*>[\\s\\S]*?<a[^>]*href=\"\\/([A-Za-z0-9_.-]+\\/[A-Za-z0-9_.-]+)\"/i);\n    if (!hrefMatch) continue;\n    const repoFullName = hrefMatch[1].trim();\n    const owner = repoFullName.split('/')[0].toLowerCase();\n    if (RESERVED_OWNERS.has(owner)) continue;\n\n    const descMatch = block.match(/<p[^>]*>([\\s\\S]*?)<\\/p>/i);\n    const langMatch = block.match(/itemprop=\"programmingLanguage\"[^>]*>([^<]+)<\\/span>/i);\n    const starsMatch = block.match(/href=\"\\/[^\"]+\\/stargazers\"[^>]*>[\\s\\S]*?([0-9,]+)\\s*<\\/a>/i);\n    const periodMatch = block.match(/([0-9,]+)\\s+stars\\s+(?:today|this week)/i);\n\n    upsertCandidate({\n      repoFullName,\n      description: descMatch ? stripHtml(descMatch[1]) : '',\n      language: langMatch ? stripHtml(langMatch[1]) : '',\n      stars: starsMatch ? parseIntSafe(starsMatch[1]) : 0,\n      starsToday: periodMatch ? parseIntSafe(periodMatch[1]) : 0,\n      source: sourceTag,\n    });\n    count++;\n  }\n  return count;\n}\n\nlet trendingParsed = 0;\nlet weeklyParsed = 0;\nlet hnParsed = 0;\n\nfor (const wrapped of $input.all()) {\n  const item = wrapped.json || {};\n  if (item.error) continue;\n\n  // Source 1: GitHub Trending Daily HTML\n  if (typeof item.trendingHtml === 'string' && item.trendingHtml.includes('Box-row')) {\n    trendingParsed += parseTrendingHtml(item.trendingHtml, 'github_trending');\n  }\n\n  // Source 2: GitHub Trending Weekly HTML\n  if (typeof item.trendingWeeklyHtml === 'string' && item.trendingWeeklyHtml.includes('Box-row')) {\n    weeklyParsed += parseTrendingHtml(item.trendingWeeklyHtml, 'github_trending_weekly');\n  }\n\n  // Source 3: Hacker News Algolia GitHub Stories\n  if (Array.isArray(item.hits)) {\n    for (const hit of item.hits) {\n      const repoFullName = extractCanonicalRepo(hit.url);\n      if (!repoFullName) continue;\n      const hnTitle = stripHtml(hit.title || '');\n      if (/^(ask hn|tell hn|who is hiring)/i.test(hnTitle)) continue;\n      upsertCandidate({\n        repoFullName,\n        description: hnTitle,\n        hnTitle,\n        hnPoints: Number(hit.points) || 0,\n        source: 'hacker_news',\n      });\n      hnParsed++;\n    }\n  }\n}\n\nconst scored = Array.from(repoMap.values())\n  .filter((r) => r.description.length >= 12 || r.hnTitle.length >= 12)\n  .map((r) => {\n    let score = 0;\n    if (r.sources.length >= 2) score += 45;\n    if (r.sources.includes('hacker_news')) score += 28 + Math.min(40, r.hnPoints / 10);\n    if (r.sources.includes('github_trending')) score += 26 + Math.min(40, r.starsToday / 15);\n    if (r.sources.includes('github_trending_weekly')) score += 18 + Math.min(25, r.starsToday / 60);\n    return { ...r, rankScore: Math.round(score * 10) / 10 };\n  })\n  .sort((a, b) => b.rankScore - a.rankScore);\n\nconst candidates = scored.slice(0, config.maxCandidates);\n\nreturn [\n  {\n    json: {\n      hasCandidates: candidates.length > 0,\n      candidateCount: candidates.length,\n      candidates,\n      config,\n      debugStats: {\n        trendingParsed,\n        weeklyParsed,\n        hnParsed,\n        uniqueFreshPool: scored.length,\n        historySize: staticData.postedRepos.length,\n      },\n    },\n  },\n];"
+      },
+      "id": "fb000000-0000-4000-8000-000000000011",
+      "name": "Parse, Deduplicate & Rank Repos",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1240,
+        340
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-fb-has-candidates",
+              "leftValue": "={{ $json.hasCandidates }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "fb000000-0000-4000-8000-000000000012",
+      "name": "Has Fresh Repos?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1500,
+        340
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const data = $input.first().json;\nreturn [\n  {\n    json: {\n      status: 'skipped_no_fresh_repos',\n      message: 'All discovered GitHub repositories were either already posted or filtered out.',\n      debugStats: data.debugStats,\n      timestamp: new Date().toISOString(),\n    },\n  },\n];"
+      },
+      "id": "fb000000-0000-4000-8000-000000000013",
+      "name": "Stop Quietly (No New Repos)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1760,
+        560
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const { candidates, config, debugStats } = $input.first().json;\n\nconst candidateList = candidates\n  .map((c, idx) => [\n    `[${idx}] ${c.repoFullName}`,\n    `Sources: ${c.sources.join(', ')} | Language: ${c.language || 'Unknown'} | Stars: ${c.stars || '?'} | Stars Today: ${c.starsToday || 0} | HN Points: ${c.hnPoints || 0}`,\n    `Description: ${c.description || c.hnTitle || 'No description'}`,\n  ].join('\\n'))\n  .join('\\n\\n---\\n\\n');\n\nconst systemPrompt = [\n  'You are the chief tech curator for a viral developer Facebook Page (in the style of Pinoyfreecoder).',\n  'Select the SINGLE most fascinating, genuinely useful, or mind-blowing real open-source software/AI/systems/hardware repository from the numbered list below.',\n  '',\n  'PREFER:',\n  '- Real engineering projects: AI/LLM tools, local inference engines, developer tools, programming languages, self-hosted platforms, systems/OS hacks, databases, or creative hardware projects.',\n  '- Projects with a sharp \"What if...\" hook that makes software engineers stop scrolling.',\n  '',\n  'AVOID:',\n  '- Curated link lists, interview guides, prompt collections, minor typo forks, or generic starter templates.',\n].join('\\n');\n\nconst geminiPickerBody = {\n  systemInstruction: {\n    parts: [{ text: systemPrompt }],\n  },\n  contents: [\n    {\n      role: 'user',\n      parts: [{ text: `Pick the best repository index (0 to ${candidates.length - 1}):\\n\\n${candidateList}` }],\n    },\n  ],\n  generationConfig: {\n    temperature: 0.35,\n    maxOutputTokens: 300,\n    responseMimeType: 'application/json',\n    responseSchema: {\n      type: 'OBJECT',\n      properties: {\n        selectedIndex: { type: 'INTEGER', description: 'Zero-based index of the single best repository.' },\n        selectionReason: { type: 'STRING', description: '1-sentence reason why developers will stop scrolling for this project.' },\n      },\n      required: ['selectedIndex', 'selectionReason'],\n    },\n  },\n};\n\nreturn [\n  {\n    json: {\n      config,\n      candidates,\n      debugStats,\n      geminiPickerBody,\n    },\n  },\n];"
+      },
+      "id": "fb000000-0000-4000-8000-000000000014",
+      "name": "Build Gemini Picker Request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1760,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://generativelanguage.googleapis.com/v1beta/models/{{ $json.config.geminiModel }}:generateContent",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.geminiPickerBody) }}",
+        "options": {
+          "timeout": 45000
+        }
+      },
+      "id": "fb000000-0000-4000-8000-000000000015",
+      "name": "Call Gemini (Pick Repo)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2020,
+        240
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 4000,
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_WITH_GEMINI_HEADER_AUTH_CREDENTIAL_ID",
+          "name": "Gemini API Key (Header Auth)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const upstream = $('Build Gemini Picker Request').first().json;\nconst response = $input.first().json;\nconst rawText = response?.candidates?.[0]?.content?.parts?.[0]?.text || '';\n\nlet parsed = { selectedIndex: 0, selectionReason: 'Top ranked trending open-source repo.' };\ntry {\n  const cleaned = rawText.trim().replace(/^```(?:json)?\\s*/i, '').replace(/\\s*```$/i, '').trim();\n  if (cleaned) parsed = JSON.parse(cleaned);\n} catch (_) {}\n\nconst idx = Number.isInteger(parsed.selectedIndex) && upstream.candidates[parsed.selectedIndex]\n  ? parsed.selectedIndex\n  : 0;\nconst chosen = upstream.candidates[idx] || upstream.candidates[0];\n\nreturn [\n  {\n    json: {\n      chosen,\n      selectionReason: String(parsed.selectionReason || '').trim(),\n      repoApiUrl: `https://api.github.com/repos/${chosen.repoFullName}`,\n      readmeRawUrl: `https://raw.githubusercontent.com/${chosen.repoFullName}/HEAD/README.md`,\n      config: upstream.config,\n      debugStats: upstream.debugStats,\n    },\n  },\n];"
+      },
+      "id": "fb000000-0000-4000-8000-000000000016",
+      "name": "Extract Selected Repo",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2280,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.repoApiUrl }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "User-Agent",
+              "value": "n8n-facebook-github-poster/1.0"
+            },
+            {
+              "name": "Accept",
+              "value": "application/vnd.github+json"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 20000
+        }
+      },
+      "id": "fb000000-0000-4000-8000-000000000017",
+      "name": "Fetch GitHub Repo Metadata",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2540,
+        240
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $('Extract Selected Repo').first().json.readmeRawUrl }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "User-Agent",
+              "value": "Mozilla/5.0 (compatible; n8n-facebook-github-poster/1.0)"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "text",
+              "outputPropertyName": "readmeRaw"
+            }
+          },
+          "timeout": 20000
+        }
+      },
+      "id": "fb000000-0000-4000-8000-000000000018",
+      "name": "Fetch GitHub Raw README",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2800,
+        240
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const selected = $('Extract Selected Repo').first().json;\nconst meta = $('Fetch GitHub Repo Metadata').first()?.json || {};\nconst readmeInput = $input.first()?.json || {};\nconst config = selected.config;\nconst chosen = selected.chosen;\n\nconst repoFullName = meta.full_name || chosen.repoFullName;\nconst repoUrl = meta.html_url || chosen.repoUrl || `https://github.com/${repoFullName}`;\nconst repoName = meta.name || repoFullName.split('/')[1] || repoFullName;\nconst description = String(meta.description || chosen.description || '').trim();\nconst language = String(meta.language || chosen.language || 'Open Source').trim();\nconst stars = Number(meta.stargazers_count) || chosen.stars || 0;\nconst license = meta.license?.spdx_id && meta.license.spdx_id !== 'NOASSERTION' ? meta.license.spdx_id : '';\nconst topics = Array.isArray(meta.topics) ? meta.topics.slice(0, 10) : [];\nconst rawHomepage = String(meta.homepage || '').trim();\nconst homepage = /^https?:\\/\\//i.test(rawHomepage) && !rawHomepage.toLowerCase().includes(repoFullName.toLowerCase())\n  ? rawHomepage\n  : '';\n\n// Clean and truncate raw README markdown to ~13,500 chars so Gemini stays 100% grounded\nconst rawReadme = typeof readmeInput.readmeRaw === 'string' && !readmeInput.error\n  ? readmeInput.readmeRaw\n      .replace(/<!--[\\s\\S]*?-->/g, '')\n      .replace(/<img[^>]*>/gi, '')\n      .replace(/\\n{3,}/g, '\\n\\n')\n      .trim()\n      .slice(0, 13500)\n  : '';\n\nconst brandTagInstruction = config.fbBrandHashtag\n  ? `End the hashtag line with the page brand hashtag ${config.fbBrandHashtag}.`\n  : 'Do NOT invent a page brand hashtag; only use relevant topic hashtags.';\n\nconst systemPrompt = [\n  'You are a sharp, credible developer tech educator writing viral Facebook Page posts in the exact style of Pinoyfreecoder.',\n  '',\n  'EXACT POST STRUCTURE (follow every section in order):',\n  '1. HOOK (1-2 punchy sentences): Open with a scroll-stopping \"What if...\" question OR a surprising contrarian hook rooted directly in the project\\'s most impressive capability.',\n  '2. INTRO (2 short paragraphs): Start Paragraph 1 with \"Meet <Project Name>, ...\" clearly explaining what it is and what problem it solves. Paragraph 2 adds 1-2 crisp sentences on how it works differently.',\n  '3. FEATURES BLOCK: Write the exact line \"Here\\'s what makes it interesting:\" followed by 5 to 6 bullet lines using \"- Feature Name: Concise, concrete explanation.\" Every technical claim, number, language, or benchmark MUST come strictly from the provided GitHub metadata & README — NEVER fabricate numbers.',\n  '4. WHY IT MATTERS: Write the exact line \"Why does this matter?\" followed by 2 short paragraphs explaining the practical engineering takeaway, plus 1 honest caveat/tradeoff paragraph (e.g., \"One important caveat:\" or \"Of course, there\\'s a catch:\" noting maturity, setup effort, hardware/storage limits, or scope grounded in the README), and end with 1 short thought-provoking reflection or question.',\n  '5. LINK CTA: Include the exact standalone line: \"GitHub link is in the comments.\"',\n  `6. HASHTAGS: Finish with 6 to 8 clean PascalCase hashtags (e.g. #OpenSource #DeveloperTools #AI ...). ${brandTagInstruction}`,\n  '',\n  'STRICT FORMATTING & VOICE RULES:',\n  '- Language: Clear, natural, conversational English ONLY.',\n  '- PLAIN TEXT ONLY: Never use Markdown syntax (**bold**, *italics*, `backticks`, ### headings, or [text](url) links) because Facebook displays raw symbols.',\n  '- ZERO URLS IN POST TEXT: Never put any http:// or https:// URL inside postText — the link is posted automatically in the first comment.',\n  '- NO EMOJI SPAM: Keep the post clean and editorial (zero emojis in the main body, matching Pinoyfreecoder\\'s crisp developer style).',\n  '- Length: 210 to 320 words.',\n  '- BANNED AI CLICHES (never use): delve, game-changer, game changer, in today\\'s fast-paced, ever-evolving, tapestry, revolutionize, unleash, unlock the power, let\\'s dive in, buckle up, paradigm shift, synergy, elevate your, cutting-edge, groundbreaking, transformative, landscape, beacon, testament.',\n].join('\\n');\n\nconst userPrompt = [\n  `Repository: ${repoFullName}`,\n  `Project Name: ${repoName}`,\n  `Description: ${description || 'N/A'}`,\n  `Primary Language: ${language}`,\n  `Stars: ${stars} | License: ${license || 'Check repo'}`,\n  `Topics: ${topics.join(', ') || 'None'}`,\n  `Hacker News Context: ${chosen.hnTitle || 'None'}`,\n  '',\n  '=== VERIFIED README.MD EXCERPT ===',\n  rawReadme || '(README unavailable — rely strictly on verified description, language, and topics above without inventing specifics.)',\n].join('\\n');\n\nconst geminiPostBody = {\n  systemInstruction: {\n    parts: [{ text: systemPrompt }],\n  },\n  contents: [\n    {\n      role: 'user',\n      parts: [{ text: userPrompt }],\n    },\n  ],\n  generationConfig: {\n    temperature: 0.62,\n    maxOutputTokens: 1800,\n    responseMimeType: 'application/json',\n    responseSchema: {\n      type: 'OBJECT',\n      properties: {\n        projectDisplayName: { type: 'STRING', description: 'Clean display name of the project (e.g. LiteLLM, Blood, Kimi K3 in C).' },\n        postText: { type: 'STRING', description: 'Complete plain-text Facebook post following the exact 6-part structure with zero Markdown and zero URLs.' },\n        commentQuestion: { type: 'STRING', description: 'Short 1-sentence friendly question to pair with the GitHub link in the first comment.' },\n        fallbackHighlights: {\n          type: 'ARRAY',\n          items: { type: 'STRING' },\n          description: '4 short factual bullet highlights (<=75 chars each) used only if live README screenshot capture falls back.',\n        },\n      },\n      required: ['projectDisplayName', 'postText', 'commentQuestion', 'fallbackHighlights'],\n    },\n  },\n};\n\nreturn [\n  {\n    json: {\n      repoMeta: {\n        repoFullName,\n        repoName,\n        repoUrl,\n        homepage,\n        description,\n        language,\n        stars,\n        license,\n        topics,\n        starsToday: chosen.starsToday || 0,\n        hnPoints: chosen.hnPoints || 0,\n        sources: chosen.sources || [],\n        hasReadme: rawReadme.length > 0,\n      },\n      selectionReason: selected.selectionReason,\n      config,\n      debugStats: selected.debugStats,\n      geminiPostBody,\n    },\n  },\n];"
+      },
+      "id": "fb000000-0000-4000-8000-000000000019",
+      "name": "Build Gemini Post Request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3060,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://generativelanguage.googleapis.com/v1beta/models/{{ $json.config.geminiModel }}:generateContent",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.geminiPostBody) }}",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "id": "fb000000-0000-4000-8000-000000000020",
+      "name": "Call Gemini (Write FB Post)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3320,
+        240
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "REPLACE_WITH_GEMINI_HEADER_AUTH_CREDENTIAL_ID",
+          "name": "Gemini API Key (Header Auth)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const upstream = $('Build Gemini Post Request').first().json;\nconst response = $input.first().json;\nconst repoMeta = upstream.repoMeta;\nconst config = upstream.config;\n\nconst rawText = response?.candidates?.[0]?.content?.parts?.[0]?.text;\nif (!rawText || typeof rawText !== 'string') {\n  throw new Error('Gemini returned empty/malformed post response: ' + JSON.stringify(response).slice(0, 400));\n}\n\nconst cleanedJsonText = rawText\n  .trim()\n  .replace(/^```(?:json)?\\s*/i, '')\n  .replace(/\\s*```$/i, '')\n  .trim();\n\nlet parsed;\ntry {\n  parsed = JSON.parse(cleanedJsonText);\n} catch (err) {\n  throw new Error('Failed to parse Gemini post JSON: ' + err.message + ' | Raw: ' + cleanedJsonText.slice(0, 300));\n}\n\n// Strip accidental Markdown symbols and stray URLs from main Facebook caption\nlet postText = String(parsed.postText || '')\n  .replace(/\\r\\n/g, '\\n')\n  .replace(/\\[([^\\]]+)\\]\\(https?:\\/\\/[^)]+\\)/gi, '$1')\n  .replace(/\\*\\*(.+?)\\*\\*/g, '$1')\n  .replace(/__(.+?)__/g, '$1')\n  .replace(/(^|\\s)\\*([^\\s*][^*]*?)\\*(?=\\s|$|[.,!?;:])/g, '$1$2')\n  .replace(/^#{1,6}\\s+/gm, '')\n  .replace(/`([^`]+)`/g, '$1')\n  .replace(/https?:\\/\\/\\S+/gi, '')\n  .replace(/[ \\t]+\\n/g, '\\n')\n  .replace(/\\n{3,}/g, '\\n\\n')\n  .trim();\n\nif (postText.length < 220) {\n  throw new Error('Generated Facebook post is unexpectedly short (' + postText.length + ' chars). Aborting.');\n}\n\n// Guarantee the \"GitHub link is in the comments.\" line exists before hashtags\nif (!/github link is in the comments/i.test(postText)) {\n  const lines = postText.split('\\n');\n  const lastLine = lines[lines.length - 1] || '';\n  if (/^#\\w+/.test(lastLine.trim())) {\n    lines.splice(lines.length - 1, 0, 'GitHub link is in the comments.', '');\n    postText = lines.join('\\n').replace(/\\n{3,}/g, '\\n\\n').trim();\n  } else {\n    postText = `${postText}\\n\\nGitHub link is in the comments.`;\n  }\n}\n\n// Guarantee configured brand hashtag is present if set\nif (config.fbBrandHashtag && !postText.toLowerCase().includes(config.fbBrandHashtag.toLowerCase())) {\n  const lines = postText.split('\\n');\n  const lastIdx = lines.length - 1;\n  if (/^#\\w+/.test((lines[lastIdx] || '').trim())) {\n    lines[lastIdx] = `${lines[lastIdx].trim()} ${config.fbBrandHashtag}`;\n    postText = lines.join('\\n');\n  } else {\n    postText = `${postText}\\n\\n#OpenSource #DeveloperTools ${config.fbBrandHashtag}`;\n  }\n}\n\nconst MAX_FB_CHARS = 3200;\nif (postText.length > MAX_FB_CHARS) {\n  postText = postText.slice(0, MAX_FB_CHARS - 3).replace(/\\s+\\S*$/, '').trim() + '...';\n}\n\nconst BANNED_CLICHES = [\n  'delve', 'game-changer', 'game changer', \"in today's fast-paced\", 'ever-evolving',\n  'tapestry', 'revolutionize', 'unleash', 'unlock the power', \"let's dive in\",\n  'buckle up', 'paradigm shift', 'synergy', 'elevate your', 'cutting-edge',\n  'groundbreaking', 'transformative'\n];\nconst lowerPost = postText.toLowerCase();\nconst clicheWarnings = BANNED_CLICHES.filter((p) => lowerPost.includes(p));\n\nconst projectDisplayName = String(parsed.projectDisplayName || repoMeta.repoName).trim().slice(0, 60);\nconst commentQuestion = String(parsed.commentQuestion || '').replace(/https?:\\/\\/\\S+/gi, '').trim();\n\nconst commentLines = [`GitHub Repository: ${repoMeta.repoUrl}`];\nif (repoMeta.homepage) {\n  commentLines.push(`Docs / Project Site: ${repoMeta.homepage}`);\n}\nif (commentQuestion) {\n  commentLines.push('', commentQuestion);\n}\nconst firstCommentText = commentLines.join('\\n');\n\nconst fallbackHighlights = Array.isArray(parsed.fallbackHighlights)\n  ? parsed.fallbackHighlights.slice(0, 5).map((h) => String(h || '').trim().slice(0, 90)).filter(Boolean)\n  : [];\n\nconst renderPayload = {\n  repoFullName: repoMeta.repoFullName,\n  palette: config.nextPalette || 'ocean',\n  fallbackTitle: projectDisplayName,\n  fallbackDesc: repoMeta.description,\n  fallbackStars: repoMeta.stars,\n  fallbackLanguage: repoMeta.language,\n  fallbackTopics: repoMeta.topics,\n  fallbackHighlights,\n};\n\nreturn [\n  {\n    json: {\n      projectDisplayName,\n      postText,\n      firstCommentText,\n      renderPayload,\n      repoMeta,\n      selectionReason: upstream.selectionReason,\n      qualityAudit: {\n        charCount: postText.length,\n        wordCount: postText.split(/\\s+/).filter(Boolean).length,\n        clicheWarnings,\n        hasReadmeContext: repoMeta.hasReadme,\n        palette: renderPayload.palette,\n      },\n      config,\n      debugStats: upstream.debugStats,\n    },\n  },\n];"
+      },
+      "id": "fb000000-0000-4000-8000-000000000021",
+      "name": "Parse & Validate FB Post",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3580,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.config.readmeRendererUrl }}/render-readme",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-renderer-secret",
+              "value": "={{ $json.config.readmeRendererSecret }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.renderPayload) }}",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "file",
+              "outputPropertyName": "data"
+            }
+          },
+          "timeout": 45000
+        }
+      },
+      "id": "fb000000-0000-4000-8000-000000000022",
+      "name": "Render macOS README PNG",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3840,
+        240
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 4000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const postData = $('Parse & Validate FB Post').first().json;\nconst item = $input.first();\nconst MIN_BYTES = 8 * 1024;       // 8 KB\nconst MAX_BYTES = 8 * 1024 * 1024; // 8 MB\n\nfunction detectImageByMagicBytes(buf) {\n  if (!buf || buf.length < 12) return null;\n  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {\n    return { mimeType: 'image/jpeg', ext: 'jpg' };\n  }\n  if (\n    buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47 &&\n    buf[4] === 0x0d && buf[5] === 0x0a && buf[6] === 0x1a && buf[7] === 0x0a\n  ) {\n    return { mimeType: 'image/png', ext: 'png' };\n  }\n  return null;\n}\n\nif (item?.json?.error || !item?.binary?.data) {\n  return [\n    {\n      json: {\n        ...postData,\n        hasValidImage: false,\n        imageSkipReason: item?.json?.error ? 'Playwright README renderer request failed' : 'No PNG binary payload returned',\n      },\n    },\n  ];\n}\n\nlet buffer;\ntry {\n  if (typeof this !== 'undefined' && this.helpers && typeof this.helpers.getBinaryDataBuffer === 'function') {\n    buffer = await this.helpers.getBinaryDataBuffer(0, 'data');\n  } else if (item.binary.data.data) {\n    buffer = Buffer.from(item.binary.data.data, 'base64');\n  }\n} catch (err) {\n  return [\n    {\n      json: {\n        ...postData,\n        hasValidImage: false,\n        imageSkipReason: 'Failed reading PNG buffer: ' + err.message,\n      },\n    },\n  ];\n}\n\nconst byteLength = buffer ? buffer.length : 0;\nif (byteLength < MIN_BYTES || byteLength > MAX_BYTES) {\n  return [\n    {\n      json: {\n        ...postData,\n        hasValidImage: false,\n        imageSkipReason: `Image size out of bounds (${byteLength} bytes; allowed ${MIN_BYTES}-${MAX_BYTES})`,\n      },\n    },\n  ];\n}\n\nconst detected = detectImageByMagicBytes(buffer);\nif (!detected) {\n  return [\n    {\n      json: {\n        ...postData,\n        hasValidImage: false,\n        imageSkipReason: 'Invalid image binary signature (expected PNG or JPEG)',\n      },\n    },\n  ];\n}\n\nconst fileName = `github-readme.${detected.ext}`;\nconst normalizedBinary = {\n  ...item.binary,\n  data: {\n    ...item.binary.data,\n    mimeType: detected.mimeType,\n    fileExtension: detected.ext,\n    fileName,\n  },\n};\n\nreturn [\n  {\n    json: {\n      ...postData,\n      hasValidImage: true,\n      imageSkipReason: null,\n      imageMeta: {\n        mimeType: detected.mimeType,\n        fileName,\n        sizeKB: Math.round((byteLength / 1024) * 10) / 10,\n        palette: postData.renderPayload?.palette || 'ocean',\n      },\n    },\n    binary: normalizedBinary,\n  },\n];"
+      },
+      "id": "fb000000-0000-4000-8000-000000000023",
+      "name": "Validate Image Binary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4100,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-fb-dry-run",
+              "leftValue": "={{ $json.config.dryRun }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "fb000000-0000-4000-8000-000000000024",
+      "name": "Is FB_DRY_RUN Mode?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4360,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const DISCORD_WEBHOOK_RX = /^https:\\/\\/(?:ptb\\.|canary\\.)?discord(?:app)?\\.com\\/api\\/webhooks\\/\\d+\\/[A-Za-z0-9_-]+/i;\n\nfunction clamp(val, maxLen, fallback = '') {\n  const s = String(val ?? '').trim();\n  if (!s) return fallback;\n  return s.length <= maxLen ? s : s.slice(0, maxLen - 3).trimEnd() + '...';\n}\n\nconst item = $input.first();\nconst data = item?.json || {};\nconst discordWebhookUrl = String(data.config?.discordWebhookUrl || '').trim();\nconst hasDiscordWebhook = DISCORD_WEBHOOK_RX.test(discordWebhookUrl);\nconst repo = data.repoMeta || {};\nconst hasAttachableImage = Boolean(data.hasValidImage && item?.binary?.data);\nconst fileName = data.imageMeta?.fileName || 'github-readme.png';\n\nconst embed = {\n  title: clamp(`🧪 [DRY RUN] Facebook Preview: ${data.projectDisplayName || repo.repoFullName}`, 250),\n  url: repo.repoUrl || undefined,\n  description: clamp(data.postText, 3800, '(empty postText)'),\n  color: 3899384,\n  fields: [\n    { name: 'Repository', value: clamp(`[${repo.repoFullName || 'unknown'}](${repo.repoUrl || 'https://github.com'})`, 240), inline: true },\n    { name: 'Stats', value: `★ ${repo.stars || 0} · ${repo.language || 'Open Source'}`, inline: true },\n    { name: 'Visual', value: hasAttachableImage ? `macOS PNG (${data.imageMeta?.sizeKB || '?'} KB · ${data.imageMeta?.palette})` : `Text Fallback (${data.imageSkipReason || 'no image'})`, inline: true },\n    { name: 'Planned First Comment (Auto-Posted)', value: clamp(data.firstCommentText, 900, 'N/A'), inline: false },\n    {\n      name: 'Quality Audit',\n      value: `${data.qualityAudit?.wordCount || 0} words · ${data.qualityAudit?.charCount || 0} chars · README grounded: ${data.qualityAudit?.hasReadmeContext ? 'Yes' : 'No'} · Clichés: ${data.qualityAudit?.clicheWarnings?.length ? data.qualityAudit.clicheWarnings.join(', ') : 'None'}`,\n      inline: false,\n    },\n  ],\n  footer: { text: 'FB_DRY_RUN=true Preview (Not Published to Facebook)' },\n  timestamp: new Date().toISOString(),\n};\n\nif (hasAttachableImage) {\n  embed.image = { url: `attachment://${fileName}` };\n}\n\nconst out = {\n  json: {\n    status: 'fb_dry_run_preview',\n    hasDiscordWebhook,\n    hasAttachableImage,\n    discordWebhookUrl,\n    discordPayload: {\n      username: 'n8n Facebook GitHub Monitor',\n      embeds: [embed],\n    },\n    repoFullName: repo.repoFullName,\n  },\n};\n\nif (hasAttachableImage) {\n  out.binary = item.binary;\n}\n\nreturn [out];"
+      },
+      "id": "fb000000-0000-4000-8000-000000000025",
+      "name": "Build DRY_RUN Discord Preview",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4640,
+        -20
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-fb-dry-discord",
+              "leftValue": "={{ $json.hasDiscordWebhook }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "fb000000-0000-4000-8000-000000000026",
+      "name": "Has DRY_RUN Discord Webhook?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4900,
+        -20
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-fb-dry-has-img",
+              "leftValue": "={{ $json.hasAttachableImage }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "fb000000-0000-4000-8000-000000000027",
+      "name": "DRY_RUN Has Image Attachment?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        5160,
+        -20
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.discordWebhookUrl }}",
+        "sendBody": true,
+        "contentType": "multipart-form-data",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "payload_json",
+              "value": "={{ JSON.stringify($json.discordPayload) }}"
+            },
+            {
+              "parameterType": "formBinaryData",
+              "name": "files[0]",
+              "inputDataFieldName": "data"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 25000
+        }
+      },
+      "id": "fb000000-0000-4000-8000-000000000028",
+      "name": "Send DRY_RUN Discord Preview (With Image)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        5440,
+        -120
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.discordWebhookUrl }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.discordPayload) }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "fb000000-0000-4000-8000-000000000029",
+      "name": "Send DRY_RUN Discord Preview (Text Only)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        5440,
+        80
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const item = $input.first();\nconst data = item?.json || {};\nconst pageId = String(data.config?.fbPageId || '').trim();\nconst token = String(data.config?.fbPageAccessToken || '').trim();\n\nif (!pageId || !token) {\n  throw new Error(\n    'FACEBOOK_CONFIG_MISSING: Set FB_PAGE_ID and FB_PAGE_ACCESS_TOKEN in Railway n8n Variables before setting FB_DRY_RUN=false.'\n  );\n}\n\nreturn [item];"
+      },
+      "id": "fb000000-0000-4000-8000-000000000030",
+      "name": "Verify FB Live Credentials",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4640,
+        360
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-fb-has-valid-image",
+              "leftValue": "={{ $json.hasValidImage }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "fb000000-0000-4000-8000-000000000031",
+      "name": "Has Valid README Screenshot?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        4900,
+        360
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://graph.facebook.com/{{ $json.config.fbGraphApiVersion }}/{{ $json.config.fbPageId }}/photos",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $json.config.fbPageAccessToken }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "multipart-form-data",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "message",
+              "value": "={{ $json.postText }}"
+            },
+            {
+              "name": "published",
+              "value": "true"
+            },
+            {
+              "parameterType": "formBinaryData",
+              "name": "source",
+              "inputDataFieldName": "data"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "fb000000-0000-4000-8000-000000000032",
+      "name": "Publish FB Photo Post",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        5180,
+        260
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 4000
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://graph.facebook.com/{{ $json.config.fbGraphApiVersion }}/{{ $json.config.fbPageId }}/feed",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $json.config.fbPageAccessToken }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ message: $json.postText }) }}",
+        "options": {
+          "timeout": 25000
+        }
+      },
+      "id": "fb000000-0000-4000-8000-000000000033",
+      "name": "Publish FB Text Fallback",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        5180,
+        480
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 4000
+    },
+    {
+      "parameters": {
+        "jsCode": "const fbResp = $input.first()?.json || {};\nconst postData = $('Parse & Validate FB Post').first().json;\nconst imageData = $('Validate Image Binary').first()?.json || {};\n\nconst fbPostId = String(fbResp.post_id || fbResp.id || '').trim();\nconst fbPhotoId = fbResp.post_id ? String(fbResp.id || '') : null;\n\nif (!fbPostId) {\n  throw new Error('Meta Graph API publish did not return post_id or id: ' + JSON.stringify(fbResp).slice(0, 300));\n}\n\nreturn [\n  {\n    json: {\n      fbPostId,\n      fbPhotoId,\n      publishedWithImage: Boolean(imageData.hasValidImage),\n      firstCommentText: postData.firstCommentText,\n      repoMeta: postData.repoMeta,\n      projectDisplayName: postData.projectDisplayName,\n      postText: postData.postText,\n      qualityAudit: postData.qualityAudit,\n      imageMeta: imageData.imageMeta || null,\n      config: postData.config,\n    },\n  },\n];"
+      },
+      "id": "fb000000-0000-4000-8000-000000000034",
+      "name": "Extract Facebook Post ID",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5460,
+        360
+      ]
+    },
+    {
+      "parameters": {
+        "resume": "timeInterval",
+        "amount": 3,
+        "unit": "seconds"
+      },
+      "id": "fb000000-0000-4000-8000-000000000035",
+      "name": "Wait 3s Before Comment",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        5720,
+        360
+      ],
+      "webhookId": "fb100000-0000-4000-8000-000000000035"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://graph.facebook.com/{{ $json.config.fbGraphApiVersion }}/{{ $json.fbPostId }}/comments",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $json.config.fbPageAccessToken }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ message: $json.firstCommentText }) }}",
+        "options": {
+          "timeout": 20000
+        }
+      },
+      "id": "fb000000-0000-4000-8000-000000000036",
+      "name": "Post First Comment (GitHub Link)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        5980,
+        360
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const extracted = $('Extract Facebook Post ID').first().json;\nconst commentResp = $input.first()?.json || {};\nconst staticData = $getWorkflowStaticData('global');\n\nif (!Array.isArray(staticData.postedRepos)) {\n  staticData.postedRepos = [];\n}\n\nconst limit = extracted.config?.historyLimit || 300;\nconst commentSucceeded = Boolean(commentResp.id && !commentResp.error);\nconst fbCommentId = commentSucceeded ? String(commentResp.id) : null;\nconst commentError = commentResp.error ? JSON.stringify(commentResp.error).slice(0, 260) : null;\n\nconst record = {\n  repoFullName: extracted.repoMeta.repoFullName,\n  repoUrl: extracted.repoMeta.repoUrl,\n  projectDisplayName: extracted.projectDisplayName,\n  stars: extracted.repoMeta.stars,\n  language: extracted.repoMeta.language,\n  fbPostId: extracted.fbPostId,\n  fbPhotoId: extracted.fbPhotoId,\n  fbCommentId,\n  commentSucceeded,\n  commentError,\n  publishedWithImage: extracted.publishedWithImage,\n  postedAt: new Date().toISOString(),\n};\n\nconst filtered = staticData.postedRepos.filter(\n  (r) => String(r.repoFullName || '').toLowerCase() !== record.repoFullName.toLowerCase()\n);\nfiltered.push(record);\nstaticData.postedRepos = filtered.slice(-limit);\nstaticData.lastPublishedAt = record.postedAt;\n\nreturn [\n  {\n    json: {\n      status: 'published',\n      ...record,\n      historyCount: staticData.postedRepos.length,\n    },\n  },\n];"
+      },
+      "id": "fb000000-0000-4000-8000-000000000037",
+      "name": "Save Posted Repo to Static Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6260,
+        360
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const DISCORD_WEBHOOK_RX = /^https:\\/\\/(?:ptb\\.|canary\\.)?discord(?:app)?\\.com\\/api\\/webhooks\\/\\d+\\/[A-Za-z0-9_-]+/i;\n\nfunction clamp(val, maxLen, fallback = '') {\n  const s = String(val ?? '').trim();\n  if (!s) return fallback;\n  return s.length <= maxLen ? s : s.slice(0, maxLen - 3).trimEnd() + '...';\n}\n\nconst saved = $input.first()?.json || {};\nconst extracted = $('Extract Facebook Post ID').first().json;\nconst discordWebhookUrl = String(extracted.config?.discordWebhookUrl || '').trim();\nconst hasDiscordWebhook = DISCORD_WEBHOOK_RX.test(discordWebhookUrl);\nconst fbLiveUrl = `https://www.facebook.com/${saved.fbPostId}`;\n\nconst commentStatus = saved.commentSucceeded\n  ? `✅ Auto-comment posted (${saved.fbCommentId})`\n  : `⚠️ Comment failed (${clamp(saved.commentError, 140, 'check pages_manage_engagement')})`;\n\nconst formatLabel = saved.publishedWithImage\n  ? `macOS README PNG (${extracted.imageMeta?.sizeKB || '?'} KB · ${extracted.imageMeta?.palette || 'ocean'})`\n  : 'Text Fallback';\n\nconst discordPayload = {\n  username: 'n8n Facebook GitHub Monitor',\n  embeds: [\n    {\n      title: clamp(`✅ Published to Facebook Page: ${saved.projectDisplayName}`, 250),\n      description: `${clamp(extracted.postText, 380, 'Published successfully.')}\\n\\n[View Live Facebook Post](${fbLiveUrl}) · [GitHub Repo](${saved.repoUrl})`,\n      color: saved.commentSucceeded ? 1096065 : 16098851,\n      fields: [\n        { name: 'Repository', value: clamp(saved.repoFullName, 120), inline: true },\n        { name: 'Stats', value: `★ ${saved.stars || 0} · ${saved.language || 'Open Source'}`, inline: true },\n        { name: 'Visual', value: clamp(formatLabel, 140), inline: true },\n        { name: 'First Comment Status', value: commentStatus, inline: false },\n        { name: 'History Count', value: `${saved.historyCount || 0} tracked repos`, inline: true },\n      ],\n      footer: { text: 'Facebook Page GitHub Auto-Poster · Railway n8n' },\n      timestamp: saved.postedAt || new Date().toISOString(),\n    },\n  ],\n};\n\nreturn [\n  {\n    json: {\n      ...saved,\n      fbLiveUrl,\n      hasDiscordWebhook,\n      discordWebhookUrl,\n      discordPayload,\n    },\n  },\n];"
+      },
+      "id": "fb000000-0000-4000-8000-000000000038",
+      "name": "Build Discord Publish Receipt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6540,
+        360
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-fb-publish-discord",
+              "leftValue": "={{ $json.hasDiscordWebhook }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "fb000000-0000-4000-8000-000000000039",
+      "name": "Has Publish Discord Webhook?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        6800,
+        360
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.discordWebhookUrl }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.discordPayload) }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "fb000000-0000-4000-8000-000000000040",
+      "name": "Send Discord Publish Receipt",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        7080,
+        360
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 2000,
+      "onError": "continueRegularOutput"
+    }
+  ],
+  "connections": {
+    "3x Daily PHT Schedule": {
+      "main": [
+        [
+          {
+            "node": "Compute Random Delay",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compute Random Delay": {
+      "main": [
+        [
+          {
+            "node": "Wait Random Time",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait Random Time": {
+      "main": [
+        [
+          {
+            "node": "Load Workflow Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Manual Test Run": {
+      "main": [
+        [
+          {
+            "node": "Load Workflow Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Workflow Config": {
+      "main": [
+        [
+          {
+            "node": "Fetch GitHub Trending Daily",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Fetch HN Viral GitHub Stories",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Fetch GitHub Trending Weekly",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch GitHub Trending Daily": {
+      "main": [
+        [
+          {
+            "node": "Merge Discovery Sources",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch HN Viral GitHub Stories": {
+      "main": [
+        [
+          {
+            "node": "Merge Discovery Sources",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Fetch GitHub Trending Weekly": {
+      "main": [
+        [
+          {
+            "node": "Merge Discovery Sources",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "Merge Discovery Sources": {
+      "main": [
+        [
+          {
+            "node": "Parse, Deduplicate & Rank Repos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse, Deduplicate & Rank Repos": {
+      "main": [
+        [
+          {
+            "node": "Has Fresh Repos?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Fresh Repos?": {
+      "main": [
+        [
+          {
+            "node": "Build Gemini Picker Request",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Stop Quietly (No New Repos)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Gemini Picker Request": {
+      "main": [
+        [
+          {
+            "node": "Call Gemini (Pick Repo)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Call Gemini (Pick Repo)": {
+      "main": [
+        [
+          {
+            "node": "Extract Selected Repo",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Selected Repo": {
+      "main": [
+        [
+          {
+            "node": "Fetch GitHub Repo Metadata",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch GitHub Repo Metadata": {
+      "main": [
+        [
+          {
+            "node": "Fetch GitHub Raw README",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch GitHub Raw README": {
+      "main": [
+        [
+          {
+            "node": "Build Gemini Post Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Gemini Post Request": {
+      "main": [
+        [
+          {
+            "node": "Call Gemini (Write FB Post)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Call Gemini (Write FB Post)": {
+      "main": [
+        [
+          {
+            "node": "Parse & Validate FB Post",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse & Validate FB Post": {
+      "main": [
+        [
+          {
+            "node": "Render macOS README PNG",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Render macOS README PNG": {
+      "main": [
+        [
+          {
+            "node": "Validate Image Binary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Image Binary": {
+      "main": [
+        [
+          {
+            "node": "Is FB_DRY_RUN Mode?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is FB_DRY_RUN Mode?": {
+      "main": [
+        [
+          {
+            "node": "Build DRY_RUN Discord Preview",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Verify FB Live Credentials",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build DRY_RUN Discord Preview": {
+      "main": [
+        [
+          {
+            "node": "Has DRY_RUN Discord Webhook?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has DRY_RUN Discord Webhook?": {
+      "main": [
+        [
+          {
+            "node": "DRY_RUN Has Image Attachment?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "DRY_RUN Has Image Attachment?": {
+      "main": [
+        [
+          {
+            "node": "Send DRY_RUN Discord Preview (With Image)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send DRY_RUN Discord Preview (Text Only)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify FB Live Credentials": {
+      "main": [
+        [
+          {
+            "node": "Has Valid README Screenshot?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Valid README Screenshot?": {
+      "main": [
+        [
+          {
+            "node": "Publish FB Photo Post",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Publish FB Text Fallback",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Publish FB Photo Post": {
+      "main": [
+        [
+          {
+            "node": "Extract Facebook Post ID",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Publish FB Text Fallback": {
+      "main": [
+        [
+          {
+            "node": "Extract Facebook Post ID",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Facebook Post ID": {
+      "main": [
+        [
+          {
+            "node": "Wait 3s Before Comment",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait 3s Before Comment": {
+      "main": [
+        [
+          {
+            "node": "Post First Comment (GitHub Link)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Post First Comment (GitHub Link)": {
+      "main": [
+        [
+          {
+            "node": "Save Posted Repo to Static Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save Posted Repo to Static Data": {
+      "main": [
+        [
+          {
+            "node": "Build Discord Publish Receipt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Discord Publish Receipt": {
+      "main": [
+        [
+          {
+            "node": "Has Publish Discord Webhook?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Publish Discord Webhook?": {
+      "main": [
+        [
+          {
+            "node": "Send Discord Publish Receipt",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Manila",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "none",
+    "saveManualExecutions": true
+  },
+  "versionId": "fb300000-0000-4000-8000-000000000001",
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": []
+}

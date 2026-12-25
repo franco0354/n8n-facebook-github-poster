@@ -1,0 +1,419 @@
+{
+  "name": "Facebook Error & Page Token Health Alerts (Discord Webhook)",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Error & Facebook Page Token Health Alert Workflow (Discord Webhook)\n\n**Three Functions:**\n1. **Error Branch (Top):** Assigned as the **Error Workflow** inside `Facebook Page GitHub Auto-Poster`. Automatically classifies Meta Graph API token/permission errors (`#190`, `#200`, `#10`), GitHub rate limits, Gemini quota errors, or Playwright `github-shot-renderer` failures and posts an actionable Discord alert.\n2. **Weekly Token Liveness Probe (Middle):** Runs every **Monday 9:00 AM PHT**. Performs a lightweight read-only check on `GET /{FB_PAGE_ID}?fields=id,name` via Meta Graph API and immediately alerts Discord if your Page Access Token is ever revoked or invalidated.\n3. **Manual Test Alert (Bottom):** Click **Execute workflow** anytime to send a live health-check embed to Discord showing `FB_DRY_RUN` mode, Page ID status, renderer URL, and Gemini model.",
+        "height": 360,
+        "width": 580,
+        "color": 5
+      },
+      "id": "fba00000-0000-4000-8000-000000000001",
+      "name": "Alert Workflow Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -280,
+        -280
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "fba00000-0000-4000-8000-000000000002",
+      "name": "On Workflow Error",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        -280,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const N8N_BASE_URL = 'https://n8n-production-0ee8f6f1.up.railway.app';\nconst DISCORD_WEBHOOK_RX = /^https:\\/\\/(?:ptb\\.|canary\\.)?discord(?:app)?\\.com\\/api\\/webhooks\\/\\d+\\/[A-Za-z0-9_-]+/i;\n\nfunction getEnv(key, fallback) {\n  try {\n    if (typeof $env !== 'undefined' && $env[key] !== undefined && $env[key] !== '') {\n      return $env[key];\n    }\n  } catch (_) {}\n  return fallback;\n}\n\nfunction clamp(val, maxLen, fallback = '') {\n  const s = String(val ?? '').trim();\n  if (!s) return fallback;\n  return s.length <= maxLen ? s : s.slice(0, maxLen - 3).trimEnd() + '...';\n}\n\nconst discordWebhookUrl = String(getEnv('FB_DISCORD_WEBHOOK_URL', getEnv('DISCORD_WEBHOOK_URL', ''))).trim();\nconst hasDiscordWebhook = DISCORD_WEBHOOK_RX.test(discordWebhookUrl);\n\nconst payload = $input.first()?.json || {};\nconst workflowName = clamp(payload.workflow?.name, 120, 'Facebook Page GitHub Auto-Poster');\nconst executionId = clamp(payload.execution?.id, 64, 'unknown');\nconst executionUrl = clamp(payload.execution?.url, 300, `${N8N_BASE_URL}/home/executions`);\nconst lastNode = clamp(payload.execution?.lastNodeExecuted, 120, 'unknown');\nconst errorMessage = clamp(payload.execution?.error?.message || payload.error?.message, 900, 'Unknown workflow error');\nconst errorDesc = clamp(payload.execution?.error?.description, 400, '');\n\nconst combined = `${lastNode} ${errorMessage} ${errorDesc}`.toLowerCase();\n\nlet category = 'GENERAL_WORKFLOW_ERROR';\nlet embedColor = 15680580; // #EF4444 red\nlet actionHint = 'Open the n8n execution logs below to inspect the failing node output and retry.';\n\nif (\n  combined.includes('facebook_config_missing') ||\n  combined.includes('oauthexception') ||\n  combined.includes('code\":190') ||\n  combined.includes('(#190)') ||\n  combined.includes('(#200)') ||\n  combined.includes('(#10)') ||\n  combined.includes('pages_manage_posts') ||\n  combined.includes('pages_manage_engagement') ||\n  combined.includes('error validating access token') ||\n  (combined.includes('publish fb') && (combined.includes('401') || combined.includes('403') || combined.includes('400')))\n) {\n  category = 'FACEBOOK_AUTH_OR_PERMISSION_ERROR';\n  embedColor = 15680580;\n  actionHint = [\n    '1. Verify FB_PAGE_ID and FB_PAGE_ACCESS_TOKEN in Railway n8n Variables.',\n    '2. Inspect the token in Meta Access Token Debugger (confirm pages_manage_posts & pages_manage_engagement).',\n    '3. Ensure your Meta App is in Live Mode and the Page token is non-expiring.',\n  ].join('\\n');\n} else if (\n  combined.includes('api.github.com') ||\n  combined.includes('rate limit exceeded') ||\n  combined.includes('github')\n) {\n  category = 'GITHUB_API_ERROR';\n  embedColor = 16098851; // #F59E0B amber\n  actionHint = 'GitHub API returned an error or temporary rate limit. The next scheduled run will retry automatically.';\n} else if (\n  combined.includes('gemini') ||\n  combined.includes('429') ||\n  combined.includes('resource_exhausted') ||\n  combined.includes('api_key_invalid') ||\n  combined.includes('generativelanguage')\n) {\n  category = 'GEMINI_API_ERROR';\n  embedColor = 16098851;\n  actionHint = 'Check your Google AI Studio quota / API key in n8n Credentials -> Gemini API Key (Header Auth).';\n} else if (\n  combined.includes('render-readme') ||\n  combined.includes('render macos readme') ||\n  combined.includes('github-shot-renderer') ||\n  combined.includes('502') ||\n  combined.includes('503') ||\n  combined.includes('504')\n) {\n  category = 'README_RENDERER_ERROR';\n  embedColor = 16098851;\n  actionHint = 'Check Railway github-shot-renderer service health (/health) and FB_README_RENDERER_SECRET.';\n}\n\nconst errorBlock = errorDesc ? `${errorMessage}\\n\\nDetails: ${errorDesc}` : errorMessage;\n\nconst discordPayload = {\n  username: 'n8n Facebook GitHub Monitor',\n  embeds: [\n    {\n      title: clamp(`🚨 [${category}] ${workflowName}`, 250),\n      description: clamp(`**Error Details**\\n\\`\\`\\`\\n${clamp(errorBlock, 1200)}\\n\\`\\`\\`\\n**Recommended Action**\\n${actionHint}`, 1950),\n      color: embedColor,\n      fields: [\n        { name: 'Failed Node', value: clamp(lastNode, 200, 'unknown'), inline: true },\n        { name: 'Execution ID', value: clamp(executionId, 100, 'unknown'), inline: true },\n        { name: 'Category', value: category, inline: true },\n        {\n          name: 'Quick Links',\n          value: clamp(`[Inspect Execution](${executionUrl}) · [Meta Token Debugger](https://developers.facebook.com/tools/debug/accesstoken/)`, 500),\n          inline: false,\n        },\n      ],\n      footer: { text: 'Facebook Page GitHub Auto-Poster · Railway' },\n      timestamp: new Date().toISOString(),\n    },\n  ],\n};\n\nreturn [\n  {\n    json: {\n      alertType: 'workflow_error',\n      category,\n      hasDiscordWebhook,\n      discordWebhookUrl,\n      discordPayload,\n    },\n  },\n];"
+      },
+      "id": "fba00000-0000-4000-8000-000000000003",
+      "name": "Classify & Format FB Error",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        40,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 9 * * 1"
+            }
+          ]
+        }
+      },
+      "id": "fba00000-0000-4000-8000-000000000004",
+      "name": "Weekly Mon 9AM PHT Token Probe",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -280,
+        380
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "function getEnv(key, fallback) {\n  try {\n    if (typeof $env !== 'undefined' && $env[key] !== undefined && $env[key] !== '') {\n      return $env[key];\n    }\n  } catch (_) {}\n  return fallback;\n}\n\nconst fbPageId = String(getEnv('FB_PAGE_ID', '')).trim();\nconst fbPageAccessToken = String(getEnv('FB_PAGE_ACCESS_TOKEN', '')).trim();\nconst fbGraphApiVersion = String(getEnv('FB_GRAPH_API_VERSION', 'v22.0')).trim() || 'v22.0';\nconst configured = Boolean(fbPageId && fbPageAccessToken);\n\nreturn [\n  {\n    json: {\n      configured,\n      fbPageId,\n      fbPageAccessToken,\n      probeUrl: configured ? `https://graph.facebook.com/${fbGraphApiVersion}/${fbPageId}?fields=id,name` : '',\n    },\n  },\n];"
+      },
+      "id": "fba00000-0000-4000-8000-000000000005",
+      "name": "Prepare Token Probe",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -40,
+        380
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-fb-probe-configured",
+              "leftValue": "={{ $json.configured }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "fba00000-0000-4000-8000-000000000006",
+      "name": "Is FB Token Configured?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        200,
+        380
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.probeUrl }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $json.fbPageAccessToken }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "fba00000-0000-4000-8000-000000000007",
+      "name": "Probe Meta Page Token",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        460,
+        380
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const DISCORD_WEBHOOK_RX = /^https:\\/\\/(?:ptb\\.|canary\\.)?discord(?:app)?\\.com\\/api\\/webhooks\\/\\d+\\/[A-Za-z0-9_-]+/i;\n\nfunction getEnv(key, fallback) {\n  try {\n    if (typeof $env !== 'undefined' && $env[key] !== undefined && $env[key] !== '') {\n      return $env[key];\n    }\n  } catch (_) {}\n  return fallback;\n}\n\nconst resp = $input.first()?.json || {};\nconst discordWebhookUrl = String(getEnv('FB_DISCORD_WEBHOOK_URL', getEnv('DISCORD_WEBHOOK_URL', ''))).trim();\nconst hasDiscordWebhook = DISCORD_WEBHOOK_RX.test(discordWebhookUrl);\n\nconst isHealthy = Boolean(resp.id && !resp.error);\nif (isHealthy) {\n  return [\n    {\n      json: {\n        alertType: 'token_health',\n        shouldAlert: false,\n        status: 'healthy',\n        pageId: resp.id,\n        pageName: resp.name || 'Connected Page',\n        hasDiscordWebhook,\n      },\n    },\n  ];\n}\n\nconst errText = JSON.stringify(resp.error || resp).slice(0, 600);\nreturn [\n  {\n    json: {\n      alertType: 'token_health',\n      shouldAlert: true,\n      status: 'invalid_token',\n      hasDiscordWebhook,\n      discordWebhookUrl,\n      discordPayload: {\n        username: 'n8n Facebook GitHub Monitor',\n        embeds: [\n          {\n            title: '🔴 Facebook Page Access Token Needs Renewal',\n            description: `Weekly Meta Graph API health check failed.\\n\\`\\`\\`\\n${errText}\\n\\`\\`\\`\\nGenerate a fresh Never-Expiring Page Access Token in Meta Graph API Explorer and update Railway variable \\`FB_PAGE_ACCESS_TOKEN\\`.`,\n            color: 15680580,\n            footer: { text: 'Facebook Page Token Health Monitor · Railway' },\n            timestamp: new Date().toISOString(),\n          },\n        ],\n      },\n    },\n  },\n];"
+      },
+      "id": "fba00000-0000-4000-8000-000000000008",
+      "name": "Evaluate Token Health",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        380
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-fb-should-alert",
+              "leftValue": "={{ $json.shouldAlert }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "fba00000-0000-4000-8000-000000000009",
+      "name": "Token Unhealthy?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        980,
+        380
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "fba00000-0000-4000-8000-000000000010",
+      "name": "Manual Test Alert",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        -280,
+        620
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const N8N_BASE_URL = 'https://n8n-production-0ee8f6f1.up.railway.app';\nconst DISCORD_WEBHOOK_RX = /^https:\\/\\/(?:ptb\\.|canary\\.)?discord(?:app)?\\.com\\/api\\/webhooks\\/\\d+\\/[A-Za-z0-9_-]+/i;\n\nfunction getEnv(key, fallback) {\n  try {\n    if (typeof $env !== 'undefined' && $env[key] !== undefined && $env[key] !== '') {\n      return $env[key];\n    }\n  } catch (_) {}\n  return fallback;\n}\n\nconst discordWebhookUrl = String(getEnv('FB_DISCORD_WEBHOOK_URL', getEnv('DISCORD_WEBHOOK_URL', ''))).trim();\nconst hasDiscordWebhook = DISCORD_WEBHOOK_RX.test(discordWebhookUrl);\nconst fbDryRun = String(getEnv('FB_DRY_RUN', 'true')).trim().toLowerCase();\nconst posterMode = ['true', '1', 'yes', 'on'].includes(fbDryRun) ? 'DRY_RUN (Discord Image Previews)' : 'LIVE (Auto-Posting to Facebook)';\nconst fbPageConfigured = Boolean(String(getEnv('FB_PAGE_ID', '')).trim() && String(getEnv('FB_PAGE_ACCESS_TOKEN', '')).trim());\nconst rendererUrl = String(getEnv('FB_README_RENDERER_URL', 'Not set')).trim();\nconst geminiModel = String(getEnv('GEMINI_MODEL', 'gemini-2.5-flash')).trim();\n\nreturn [\n  {\n    json: {\n      alertType: 'manual_test',\n      hasDiscordWebhook,\n      discordWebhookUrl,\n      discordPayload: {\n        username: 'n8n Facebook GitHub Monitor',\n        embeds: [\n          {\n            title: '✅ Facebook GitHub Auto-Poster Monitor Connected',\n            description: 'Your Facebook Page Auto-Poster will alert this channel on **any workflow error**, **weekly Facebook Page token failures**, **DRY_RUN image previews**, and **live publish receipts**.',\n            color: 1096065,\n            fields: [\n              { name: 'Poster Mode', value: posterMode, inline: true },\n              { name: 'Gemini Model', value: geminiModel, inline: true },\n              { name: 'FB Page Credentials', value: fbPageConfigured ? 'Configured' : 'Pending setup (DRY_RUN safe)', inline: true },\n              { name: 'Playwright Renderer', value: rendererUrl, inline: false },\n              { name: 'n8n Dashboard', value: `[Open Railway n8n](${N8N_BASE_URL})`, inline: false },\n            ],\n            footer: { text: 'Facebook Page GitHub Auto-Poster · Railway n8n' },\n            timestamp: new Date().toISOString(),\n          },\n        ],\n      },\n    },\n  },\n];"
+      },
+      "id": "fba00000-0000-4000-8000-000000000011",
+      "name": "Build Test Discord Alert",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        40,
+        620
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-fb-has-discord-webhook",
+              "leftValue": "={{ $json.hasDiscordWebhook }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "fba00000-0000-4000-8000-000000000012",
+      "name": "Has Discord Webhook?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1260,
+        360
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.discordWebhookUrl }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.discordPayload) }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "fba00000-0000-4000-8000-000000000013",
+      "name": "Send Discord Alert",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1540,
+        280
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "jsCode": "const item = $input.first()?.json || {};\nreturn [\n  {\n    json: {\n      status: 'skipped_missing_discord_webhook',\n      alertType: item.alertType || 'unknown',\n      message: 'Set FB_DISCORD_WEBHOOK_URL (or DISCORD_WEBHOOK_URL) in Railway n8n Variables to activate Discord alerts.',\n      timestamp: new Date().toISOString(),\n    },\n  },\n];"
+      },
+      "id": "fba00000-0000-4000-8000-000000000014",
+      "name": "Skip Alert (Webhook Not Configured)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        480
+      ]
+    }
+  ],
+  "connections": {
+    "On Workflow Error": {
+      "main": [
+        [
+          {
+            "node": "Classify & Format FB Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Classify & Format FB Error": {
+      "main": [
+        [
+          {
+            "node": "Has Discord Webhook?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Weekly Mon 9AM PHT Token Probe": {
+      "main": [
+        [
+          {
+            "node": "Prepare Token Probe",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Token Probe": {
+      "main": [
+        [
+          {
+            "node": "Is FB Token Configured?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is FB Token Configured?": {
+      "main": [
+        [
+          {
+            "node": "Probe Meta Page Token",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Probe Meta Page Token": {
+      "main": [
+        [
+          {
+            "node": "Evaluate Token Health",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Evaluate Token Health": {
+      "main": [
+        [
+          {
+            "node": "Token Unhealthy?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Token Unhealthy?": {
+      "main": [
+        [
+          {
+            "node": "Has Discord Webhook?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Manual Test Alert": {
+      "main": [
+        [
+          {
+            "node": "Build Test Discord Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Test Discord Alert": {
+      "main": [
+        [
+          {
+            "node": "Has Discord Webhook?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Discord Webhook?": {
+      "main": [
+        [
+          {
+            "node": "Send Discord Alert",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Skip Alert (Webhook Not Configured)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Manila",
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "none",
+    "saveManualExecutions": true
+  },
+  "versionId": "fba30000-0000-4000-8000-000000000001",
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": []
+}

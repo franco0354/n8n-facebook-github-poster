@@ -1,0 +1,13 @@
+{
+  "name": "github-shot-renderer",
+  "version": "1.0.0",
+  "description": "Playwright Chromium microservice that captures live dark-mode GitHub README pages inside a macOS window over a dark glowing gradient backdrop (1080x1350 PNG).",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "start": "node server.mjs"
+  },
+  "dependencies": {
+    "playwright-core": "1.58.2"
+  }
+}
