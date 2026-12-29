@@ -237,16 +237,45 @@ await test('Parse, Deduplicate & Rank Repos: parses Trending HTML + HN + Rising 
       <a href="/blood-lang/blood/stargazers">1,850</a>
       <span>1,420 stars this week</span>
     </article>
+    <article class="Box-row">
+      <h2 class="h3 lh-condensed"><a href="/0x0funky/agent-sprite-forge">0x0funky / agent-sprite-forge</a></h2>
+      <p>Agent Skills for turning prompts into 2D GIFs & sprite sheets</p>
+      <span itemprop="programmingLanguage">TypeScript</span>
+      <a href="/0x0funky/agent-sprite-forge/stargazers">3,200</a>
+      <span>900 stars this week</span>
+    </article>
   `;
 
+  // Simulate live Facebook Page history blocking 0x0funky/agent-sprite-forge even when staticData is empty!
+  const sampleFbHistory = {
+    data: [
+      {
+        id: '107454894324141_999',
+        message: 'What if your natural language request could turn into 2D games?\n\nMeet Agent Sprite Forge, an open-source tool...',
+        comments: {
+          data: [
+            { message: 'GitHub Repository: https://github.com/0x0funky/agent-sprite-forge\n\nWhat game will you build?' },
+          ],
+        },
+      },
+    ],
+  };
+
   const [out] = await runCodeNode(mainWorkflow, 'Parse, Deduplicate & Rank Repos', {
-    inputItems: [{ json: { trendingHtml: sampleTrendingHtml } }, { json: sampleHn }, { json: { trendingWeeklyHtml: sampleWeeklyHtml } }],
+    inputItems: [
+      { json: { trendingHtml: sampleTrendingHtml } },
+      { json: sampleHn },
+      { json: { trendingWeeklyHtml: sampleWeeklyHtml } },
+      { json: sampleFbHistory },
+    ],
     nodeOutputs: { 'Load Workflow Config': [{ json: { config: { maxCandidates: 8 } } }] },
     staticData: { postedRepos: [{ repoFullName: 'posted/already-done' }] },
   });
 
   assert.equal(out.json.hasCandidates, true);
   assert.equal(out.json.candidateCount, 3);
+  assert.equal(out.json.debugStats.fbHistoryReposFound, 1);
+  assert.ok(!out.json.candidates.some((c) => c.repoFullName.includes('agent-sprite-forge')), 'Repos found in live FB Page posts/comments must be blocked even if staticData resets');
   // BerriAI/litellm appears in BOTH Trending & HN so it should get the multi-source boost and rank #1
   assert.equal(out.json.candidates[0].repoFullName, 'BerriAI/litellm');
   assert.deepEqual(out.json.candidates[0].sources.sort(), ['github_trending', 'hacker_news']);
